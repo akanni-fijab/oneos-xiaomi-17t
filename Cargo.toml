@@ -1,0 +1,17 @@
+[package]
+name = "oneos-mi"
+version = "0.2.0"
+edition = "2021"
+description = "Zero-brick containerized multi-OS host CLI for Xiaomi 17T (chagall / HyperOS 4 / KernelSU shark-en temproot)"
+license = "MIT"
+
+[[bin]]
+name = "oneos-mi"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
