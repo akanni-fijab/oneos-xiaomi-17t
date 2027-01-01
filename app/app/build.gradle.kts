@@ -11,8 +11,8 @@ android {
         applicationId = "com.ervinos.launcher"
         minSdk = 31
         targetSdk = 36
-        versionCode = 2
-        versionName = "2.3.0-chagall-hyperos4"
+        versionCode = 3
+        versionName = "2.3.1-chagall-hyperos4"
     }
 
     val releaseKeystore = System.getenv("ONEOS_KEYSTORE_FILE")?.takeIf { it.isNotBlank() }?.let { file(it) }

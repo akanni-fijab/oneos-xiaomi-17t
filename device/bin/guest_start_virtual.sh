@@ -308,7 +308,7 @@ set +e
     if [ -f \"\$BASE/bin/libqti_performance.so\" ] && [ -f \"\$ROOTFS/system/system_ext/lib64/libqti_performance.so\" ]; then
         _qti_present=1
     fi
-    _PROP_KEY=\"\$HOST_FP|\$GUEST_IMG_KEY|sdk=\$GUEST_SDK|rel=\$GUEST_REL|hz=\$ONEOS_REFRESH_HZ|qti=\$_qti_present|v2\"
+    _PROP_KEY=\"\$HOST_FP|\$GUEST_IMG_KEY|sdk=\$GUEST_SDK|rel=\$GUEST_REL|hz=\$ONEOS_REFRESH_HZ|qti=\$_qti_present|v4\"
     _props_cached=0
     if [ -f \"\$_PROPS_CACHE/.key\" ] && [ -d \"\$ROOTFS/dev/__properties__\" ]; then
         _pkey=\"\"
@@ -467,6 +467,19 @@ set +e
                 echo \"PRIVATE_AUDIO_EXT_DISABLED=OK\"
             fi
         fi
+        if [ -f \"/dev/__properties__/u:object_r:exported_system_prop:s0\" ]; then
+            cp -f \"/dev/__properties__/u:object_r:exported_system_prop:s0\" \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\"
+            chmod 0644 \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\"
+            \"\$BASE/bin/oneos-prop-patch\" \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\" \
+                \"ro.miui.ui.version.code=0\" \
+                \"ro.miui.audio.policy.engine.odm=false\" \
+                \"ro.miui.support_submix_multichannel=false\" || true
+            chmod 0444 \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\"
+            if chcon u:object_r:exported_system_prop:s0 \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\" 2>/dev/null; then
+                \"\$BB\" mount --bind \"\$_PROPS_TMP/u:object_r:exported_system_prop:s0\" \"\$ROOTFS/dev/__properties__/u:object_r:exported_system_prop:s0\" 2>/dev/null || true
+                echo \"PRIVATE_MIUI_VERSION_ZEROED=OK\"
+            fi
+        fi
         if [ -f \"/dev/__properties__/u:object_r:vendor_default_prop:s0\" ]; then
             cp -f \"/dev/__properties__/u:object_r:vendor_default_prop:s0\" \"\$_PROPS_TMP/u:object_r:vendor_default_prop:s0\"
             chmod 0644 \"\$_PROPS_TMP/u:object_r:vendor_default_prop:s0\"
@@ -515,6 +528,60 @@ set +e
         chcon u:object_r:vendor_configs_file:s0 \"\$_PROPS_TMP/oneos_audio_policy_configuration.xml\" 2>/dev/null || true
         if \"\$BB\" mount --bind \"\$_PROPS_TMP/oneos_audio_policy_configuration.xml\" \"\$ROOTFS/vendor/etc/audio_policy_configuration.xml\" 2>/dev/null; then
             echo \"GUEST_AUDIO_POLICY_OVERRIDE=OK\"
+        fi
+    elif [ \"\$NATIVE_MODE\" = \"1\" ]; then
+        _mihc_patched=0
+        for _apf in bluetooth_offload_audio_policy_configuration.xml audio_policy_configuration_a2dp_offload_enable_cg_enable.xml; do
+            if [ -f \"\$ROOTFS/vendor/etc/\$_apf\" ] && grep -q 'AUDIO_FORMAT_MIHC' \"\$ROOTFS/vendor/etc/\$_apf\" 2>/dev/null; then
+                \"\$BB\" sed 's/[[:space:]]*AUDIO_FORMAT_MIHC//g' \"\$ROOTFS/vendor/etc/\$_apf\" > \"\$_PROPS_TMP/\$_apf\" 2>/dev/null || true
+                if [ -s \"\$_PROPS_TMP/\$_apf\" ]; then
+                    chmod 0644 \"\$_PROPS_TMP/\$_apf\"
+                    chcon u:object_r:vendor_configs_file:s0 \"\$_PROPS_TMP/\$_apf\" 2>/dev/null || true
+                    if \"\$BB\" mount --bind \"\$_PROPS_TMP/\$_apf\" \"\$ROOTFS/vendor/etc/\$_apf\" 2>/dev/null; then
+                        _mihc_patched=\$((_mihc_patched + 1))
+                    fi
+                fi
+            fi
+        done
+        [ \"\$_mihc_patched\" -gt 0 ] && echo \"NATIVE_AUDIO_POLICY_MIHC_STRIPPED=\$_mihc_patched\"
+        if [ -f \"\$ROOTFS/odm/etc/audio_policy_engine_stream_volumes_mi.xml\" ]; then
+            \"\$BB\" awk '
+                /<name>AUDIO_STREAM_MUSIC<\\/name>/ { in_music = 1 }
+                /<\\/volumeGroup>/ { in_music = 0 }
+                skip_vol {
+                    if (/<\\/volume>/) skip_vol = 0
+                    next
+                }
+                /<volume[[:space:]]+deviceCategory=\"/ {
+                    if (\$0 !~ /deviceCategory=\"DEVICE_CATEGORY_(SPEAKER|HEADSET|EARPIECE|EXT_MEDIA|HEARING_AID)\"/) {
+                        if (\$0 !~ /\\/>[[:space:]]*\$/) skip_vol = 1
+                        next
+                    }
+                }
+                in_music && /<point>[0-9]+,[-0-9]+<\\/point>/ {
+                    line = \$0
+                    if (match(line, /<point>[0-9]+,[-0-9]+<\\/point>/)) {
+                        tok = substr(line, RSTART + 7, RLENGTH - 15)
+                        split(tok, parts, \",\")
+                        idx = parts[1] + 0
+                        db = parts[2]
+                        new_idx = int((idx * 100) / 150)
+                        if (idx > 0 && new_idx < 1) new_idx = 1
+                        if (new_idx > 100) new_idx = 100
+                        rep = \"<point>\" new_idx \",\" db \"</point>\"
+                        print substr(line, 1, RSTART - 1) rep substr(line, RSTART + RLENGTH)
+                        next
+                    }
+                }
+                { print }
+            ' \"\$ROOTFS/odm/etc/audio_policy_engine_stream_volumes_mi.xml\" > \"\$_PROPS_TMP/audio_policy_engine_stream_volumes_mi.xml\" 2>/dev/null || true
+            if [ -s \"\$_PROPS_TMP/audio_policy_engine_stream_volumes_mi.xml\" ]; then
+                chmod 0644 \"\$_PROPS_TMP/audio_policy_engine_stream_volumes_mi.xml\"
+                chcon u:object_r:vendor_configs_file:s0 \"\$_PROPS_TMP/audio_policy_engine_stream_volumes_mi.xml\" 2>/dev/null || true
+                if \"\$BB\" mount --bind \"\$_PROPS_TMP/audio_policy_engine_stream_volumes_mi.xml\" \"\$ROOTFS/odm/etc/audio_policy_engine_stream_volumes_mi.xml\" 2>/dev/null; then
+                    echo \"NATIVE_AUDIO_VOLUMES_SANITIZED=OK\"
+                fi
+            fi
         fi
     fi
 
@@ -1165,6 +1232,9 @@ set +e
             pin_guest_perf \"\$PQ_PID\"
             pin_guest_perf \"\$MMLPQ_PID\"
             pin_guest_perf \"\$ALLOC_PID\"
+            [ -n \"\$HC3_PID\" ] && [ -w /proc/sys/binder_prio/composer_pid ] && echo \"\$HC3_PID\" > /proc/sys/binder_prio/composer_pid 2>/dev/null || true
+            [ -n \"\$HC3_PID\" ] && [ -w /sys/kernel/reserve_pool/pid ] && echo \"\$HC3_PID\" > /sys/kernel/reserve_pool/pid 2>/dev/null || true
+            [ -n \"\$SF_PID\" ] && [ -w /proc/mi_mem_engine/sf_pid ] && echo \"\$SF_PID\" > /proc/mi_mem_engine/sf_pid 2>/dev/null || true
         else
             echo 'GUEST_NATIVE_SF_REGISTERED=0 (dumping HWC3 & SF diagnostics)'
             timeout 2 /system/bin/service list 2>&1 || true
@@ -2025,6 +2095,16 @@ set +e
                         pin_guest_perf \"\$HC3_PID\"
                         pin_guest_perf \"\$PQ_PID\"
                         pin_guest_perf \"\$MMLPQ_PID\"
+                        if [ \"\$ONEOS_REFRESH_HZ\" -ge 90 ] 2>/dev/null; then
+                            timeout 2 /system/bin/settings put system min_refresh_rate 60.0 2>/dev/null || true
+                            timeout 2 /system/bin/settings put system peak_refresh_rate 60.0 2>/dev/null || true
+                            sleep 0.35
+                            timeout 2 /system/bin/settings put system peak_refresh_rate \"\${ONEOS_REFRESH_HZ}.0\" 2>/dev/null || true
+                            timeout 2 /system/bin/settings put system min_refresh_rate \"\${ONEOS_REFRESH_HZ}.0\" 2>/dev/null || true
+                            timeout 2 /system/bin/settings put system user_refresh_rate \"\$ONEOS_REFRESH_HZ\" 2>/dev/null || true
+                            sleep 0.2
+                            echo \"GUEST_NATIVE_RR_SYNC=OK target=\${ONEOS_REFRESH_HZ}Hz\"
+                        fi
                         _RR_INFO=\$(timeout 3 /system/bin/dumpsys display 2>/dev/null | grep -m1 'renderFrameRate' | sed -E 's/.*(mode [0-9]+, renderFrameRate [0-9.]+).*/\\1/' || true)
                         _SENS_CNT=\$(timeout 3 /system/bin/dumpsys sensorservice 2>/dev/null | grep -m1 'Total ' || true)
                         _AF_LINE=\$(timeout 3 /system/bin/dumpsys media.audio_flinger 2>/dev/null | grep -m1 -E 'Output thread|Hardware status' || true)
